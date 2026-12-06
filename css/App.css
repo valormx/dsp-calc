@@ -34,6 +34,34 @@
     text-shadow: 0 0 3px #5cf, 0 0 5px #5cf, 0 0 8px #8df, 0 0 10px #8df;
 }
 
+/* 增产模式推荐角标：挂在被推荐的选项右上角 */
+.option-badge-wrap {
+    position: relative;
+    display: inline-block;
+}
+
+.option-badge-wrap::after {
+    content: attr(data-badge);
+    position: absolute;
+    top: -8px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    padding: 1px 3px;
+    border-radius: 4px;
+    background-color: #e0a02e;
+    color: #fff;
+    font-size: 11px;
+    line-height: 1.2;
+    pointer-events: none;
+    user-select: none;
+}
+
+.pro-mode-recommended {
+    outline: 1px dashed #e0a02e;
+    outline-offset: -2px;
+}
+
 .text-recipe-time {
     color: #444;
 }
@@ -686,4 +714,47 @@ body > .p-3 {
 [data-bs-theme="dark"] .recipe-item.selected {
     background-color: var(--bs-success) !important;
     color: white !important;
+}
+/* 批量预设中的“自动”按钮：一次性动作，不作为选中态 */
+.pro-mode-auto {
+    color: #7a4d00 !important;
+    font-weight: 600;
+}
+
+.pro-mode-auto.bg-unselected:hover {
+    background-color: #e0a02e !important;
+    color: #fff !important;
+}
+
+.pro-mode-auto.bg-selected {
+    color: #fff !important;
+}
+
+[data-bs-theme="dark"] .pro-mode-auto {
+    color: #f0c060 !important;
+}
+
+[data-bs-theme="dark"] .pro-mode-auto.bg-selected {
+    color: #fff !important;
+}
+
+/* 燃料棒计入生产计划：选中的消耗行与配方表里的标记 */
+.fuel-row-selected {
+    background-color: rgba(224, 160, 46, 0.16);
+}
+
+.fuel-row-tag {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background-color: #e0a02e;
+    color: #fff;
+    font-size: 10px;
+    line-height: 1.5;
+    cursor: help;
+    user-select: none;
+}
+
+[data-bs-theme="dark"] .fuel-row-selected {
+    background-color: rgba(224, 160, 46, 0.22);
 }

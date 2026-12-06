@@ -146,17 +146,21 @@ export function Recipe({recipe, compact}) {
 export function HorizontalMultiButtonSelect({choice, options, onChange, no_gap, className, icon_size}) {
     let gap_class = no_gap ? "" : "gap-1";
     let resolved_icon_size = icon_size || 32;
-    let option_doms = options.map(({value, label, item_icon, className}) => {
+    let option_doms = options.map(({value, label, item_icon, className, badge, title}) => {
         let selected_class = choice == value ? "bg-selected" : "bg-unselected";
         // insert 1px border if [no_gap == true]
         let gap_class = no_gap ? "border-between border-body" : "";
-        return <div key={value}
-                    className={`py-1 px-1 text-nowrap d-flex align-items-center cursor-pointer small
+        let option_dom = <div key={value}
+                              className={`py-1 px-1 text-nowrap d-flex align-items-center cursor-pointer small
                 ${selected_class} ${gap_class} ${className || ""}`}
-                    onClick={() => onChange(value)}
+                              title={title}
+                              onClick={() => onChange(value)}
         >{item_icon && <ItemIcon item={item_icon} size={resolved_icon_size}/>}
             {label && (typeof label === 'string' ? <span className="mx-1">{label}</span> : label)}
         </div>;
+        // 选项角标（例如增产模式推荐），挂在被标记的选项右上角
+        if (!badge) return option_dom;
+        return <span key={value} className="option-badge-wrap" data-badge={badge}>{option_dom}</span>;
     })
 
     return <div className={`d-flex ${gap_class} ${className || ""}`}>{option_doms}</div>;

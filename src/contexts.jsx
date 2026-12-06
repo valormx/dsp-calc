@@ -47,7 +47,9 @@ const DEFAULT_SETTINGS = {
     blue_buff: false,
 
     mineralize_list: [],
-    natural_production_line: []
+    natural_production_line: [],
+    // 电力燃料：null=不计入生产计划，否则为燃料棒物品名（见 fuel_rods.js）
+    power_fuel: null
 };
 export const DefaultSettingsContext = createContext(DEFAULT_SETTINGS);
 

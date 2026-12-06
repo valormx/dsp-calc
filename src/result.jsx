@@ -7,14 +7,15 @@ import {NplRows} from './natural_production_line';
 import {HorizontalMultiButtonSelect, Recipe} from './recipe';
 import {AutoSizedInput} from './ui_components/auto_sized_input.jsx';
 import {compute_line_capacity, get_belt_level, get_sorter_level} from './logistics_data.js';
+import {FUEL_RODS, find_fuel_rod} from './fuel_rods.js';
 
-const ValueWithDifference = ({currentValue, previousValue}) => {
+const ValueWithDifference = ({currentValue, previousValue, fixedNum}) => {
     const global_state = useContext(GlobalStateContext);
-    const fixedNum = global_state.settings.fixed_num;
+    const digits = fixedNum ?? global_state.settings.fixed_num;
     // 如果没有上一次的值或者值相同，则只显示当前值
     if (previousValue === undefined || Math.abs(currentValue - previousValue) < 1e-6) {
         return <>
-            {currentValue.toFixed(fixedNum)}
+            {currentValue.toFixed(digits)}
         </>;
     }
 
@@ -27,13 +28,67 @@ const ValueWithDifference = ({currentValue, previousValue}) => {
 
     return (
         <>
-            {currentValue.toFixed(fixedNum)}
+            {currentValue.toFixed(digits)}
             <span className="text-xs align-sub" style={{ fontSize: '0.7em', verticalAlign: 'sub', color: color, opacity: '0.5', marginLeft: '2px', marginRight: '2px' }}>
-                {diffSign}{diff.toFixed(fixedNum)}
+                {diffSign}{diff.toFixed(digits)}
             </span>
         </>
     );
 };
+
+// 燃料棒热值（MJ/根）与名称定义在 fuel_rods.js
+
+function FuelRodCost({totalEnergyCost, previousTotalEnergyCost, timeTick, iconSize}) {
+    const global_state = useContext(GlobalStateContext);
+    const set_settings = useContext(SettingsSetterContext);
+    const unit = timeTick === 60 ? "min" : "sec";
+    // 燃料棒消耗数值通常很小，至少保留 3 位小数
+    const digits = Math.max(global_state.settings.fixed_num, 3);
+    const chosen = global_state.settings.power_fuel;
+    const fuel_options = [{value: "", label: "不计入"}].concat(
+        FUEL_RODS.map(rod => ({value: rod.item, label: rod.label}))
+    );
+
+    return <fieldset className="w-fit">
+        <legend>
+            <small title="按热值折算（发电机基础热效率 100%）：黑棒=反物质燃料棒 7200 MJ/根（人造恒星），黄棒=奇异湮灭燃料棒 72000 MJ/根（人造恒星），核能=氘核燃料棒 600 MJ/根（微型聚变发电站）">
+                燃料棒消耗
+            </small>
+        </legend>
+        <table>
+            <tbody>
+            {FUEL_RODS.map(({item, label, energy}) => {
+                const currentValue = totalEnergyCost * timeTick / energy;
+                const previousValue = previousTotalEnergyCost === undefined
+                    ? undefined
+                    : previousTotalEnergyCost * timeTick / energy;
+                return <tr key={item} className={item === chosen ? "fuel-row-selected" : ""}>
+                    <td className="d-flex align-items-center text-nowrap">
+                        <span className="ms-auto me-1 compact-hide-text" title={item}>{label}</span>
+                        <ItemIcon item={item} size={iconSize}/>
+                    </td>
+                    <td className="ps-2 text-nowrap">
+                        {'x '}
+                        <ValueWithDifference currentValue={currentValue} previousValue={previousValue}
+                                             fixedNum={digits}/>
+                        /{unit}
+                    </td>
+                </tr>;
+            })}
+            </tbody>
+        </table>
+        <div className="d-flex align-items-center gap-1 mt-1">
+            <small className="text-muted compact-hide-text">计入计划</small>
+            <HorizontalMultiButtonSelect choice={chosen || ""} options={fuel_options}
+                                         onChange={(value) => set_settings({power_fuel: value || null})}/>
+        </div>
+        <small className="text-muted d-block">
+            {chosen
+                ? "所选燃料按总电力折算后进入配方表，其产线耗电已回代计算"
+                : "按总电力（含采集设备）折算"}
+        </small>
+    </fieldset>;
+}
 
 export function RecipeSelect({item, choice, onChange, compact}) {
     const global_state = useContext(GlobalStateContext);
@@ -87,7 +142,7 @@ export const pro_mode_class = {
     [2]: "pro-mode-extra-products"
 }
 
-export function ProModeSelect({recipe_id, choice, onChange}) {
+export function ProModeSelect({recipe_id, choice, onChange, recommend}) {
     const global_state = useContext(GlobalStateContext);
     let game_data = global_state.game_data;
     let pro_modes = {[0]: "无"};
@@ -98,12 +153,31 @@ export function ProModeSelect({recipe_id, choice, onChange}) {
     ["加速", "增产", "接收站透镜喷涂", "增产分馏"].forEach((e, i) => {
         if (game_data.recipe_data[recipe_id]["增产"] & (1 << i)) pro_modes[i + 1] = e
     })
-    let options = Object.entries(pro_modes).map(([value, label]) => (
-        {value: value, label: label, className: pro_mode_class[value]}
-    ));
+    let options = Object.entries(pro_modes).map(([value, label]) => {
+        let recommended = recommend && Number(value) === recommend.mode;
+        return {
+            value: value,
+            label: label,
+            className: `${pro_mode_class[value] || ""} ${recommended ? "pro-mode-recommended" : ""}`.trim(),
+            badge: recommended ? "荐" : undefined,
+        };
+    });
 
-    return <HorizontalMultiButtonSelect choice={choice} options={options} onChange={onChange}
-                                        className={"raw-text-selection"}/>;
+    let tip = null;
+    if (recommend) {
+        let mode_name = recommend.mode === 1 ? "加速" : "增产";
+        let ratio_text = recommend.ratio === null ? "—" : recommend.ratio.toFixed(2);
+        tip = `推荐「${mode_name}」\n上游成本 S ÷ 本步成本 K = ${ratio_text}，临界值 ${recommend.threshold.toFixed(2)}\n`
+            + `比值低于临界值时加速更省机器，高于时增产更省上游物料`;
+        if (recommend.assumed) {
+            tip += "\n当前该配方未喷涂增产剂，此建议按可用的最高级增产剂估算";
+        }
+    }
+
+    return <span className="d-inline-block" title={tip || undefined}>
+        <HorizontalMultiButtonSelect choice={choice} options={options} onChange={onChange}
+                                     className={"raw-text-selection"}/>
+    </span>;
 }
 
 export function FactorySelect({recipe_id, choice, onChange, no_gap, icon_size}) {
@@ -281,21 +355,84 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
     let natural_production_line = settings.natural_production_line;
     console.log("result natural_production_line", natural_production_line);
 
-    const [result_dict, lp_surplus_list] = useMemo(() => {
-        console.log("CALCULATING");
-        const res = global_state.calculate(needs_list);
-        console.log("lp_surplus_list", res[1]);
-        return res;
-    }, [global_state, needs_list]);
-
-    // 用于存储历史值的数组，最多保留两个版本
-    const [historyValues, setHistoryValues] = useState([]);
-
+    // 建筑数与耗电的累加器：声明提前到求解之前，燃料棒迭代会在 useMemo 内复用 collect_energy
     let fixed_num = settings.fixed_num;
     let energy_cost = 0, miner_energy_cost = 0;
     let building_list = {};
 
-    function get_factory_number(amount, item) {
+    const [result_dict, lp_surplus_list] = useMemo(() => {
+        console.log("CALCULATING");
+        // 燃料棒计入生产计划时，其需求由总电力折算而来，而生产燃料棒本身也要耗电，
+        // 因此用同一份需求反复求解，直到燃料棒需求收敛（通常 2~3 轮）
+        const fuel_rod = find_fuel_rod(settings.power_fuel);
+        if (!fuel_rod) return global_state.calculate(needs_list);
+        let fuel_need = needs_list[fuel_rod.item] || 0;
+        let res = global_state.calculate({...needs_list, [fuel_rod.item]: fuel_need});
+        for (let round = 0; round < 8; round++) {
+            const energy = collect_energy(res[0]);
+            const next = (energy.energy_cost + energy.miner_energy_cost) * time_tick / fuel_rod.energy;
+            const converged = Math.abs(next - fuel_need) <= Math.max(next * 2e-4, 1e-6);
+            fuel_need = next;
+            if (converged) break;
+            res = global_state.calculate({...needs_list, [fuel_rod.item]: fuel_need});
+        }
+        // 收敛判定会提前 break，此时 res 仍是上一轮的燃料需求，与右侧按电力折算的值会差一点点，
+        // 因此用最终需求再解一次，保证表格里的燃料需求和实际参与计算的需求完全一致
+        return global_state.calculate({...needs_list, [fuel_rod.item]: fuel_need});
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [global_state, needs_list, settings.power_fuel, time_tick]);
+
+    // 逐条配方的增产模式建议（按当前权重与增产剂等级实时计算）
+    const pro_recommendations = useMemo(
+        () => global_state.proliferate_recommendations(),
+        [global_state]
+    );
+
+    // 用于存储历史值的数组，最多保留两个版本
+    const [historyValues, setHistoryValues] = useState([]);
+
+    // 汇总建筑数与耗电：遍历求解结果 + 自然产线。燃料棒迭代时复用同一份逻辑，保证口径一致
+    function collect_energy(rd) {
+        building_list = {};
+        energy_cost = 0;
+        miner_energy_cost = 0;
+        for (let i in rd) {
+            if (!(rd[i] > 1e-6) || !item_data[i]) continue;
+            const recipe_id = item_data[i][scheme_data.item_recipe_choices[i]];
+            if (settings.hide_mines &&
+                ((i in mineralize_list) || Object.keys(game_data.recipe_data[recipe_id]["原料"]).length < 1)) {
+                continue;
+            }
+            get_factory_number(rd[i], i);
+        }
+        for (let NPId in natural_production_line) {
+            let recipe = game_data.recipe_data[item_data[natural_production_line[NPId]["目标物品"]][natural_production_line[NPId]["配方id"]]];
+            let factory_info = game_data.factory_data[recipe["设施"]][natural_production_line[NPId]["建筑"]];
+            const factory_name = factory_info["名称"];
+            if (factory_name in building_list) {
+                building_list[factory_name] = Number(building_list[factory_name]) + Math.ceil(natural_production_line[NPId]["建筑数量"]);
+            } else {
+                building_list[factory_name] = Math.ceil(natural_production_line[NPId]["建筑数量"]);
+            }
+            if (factory_name !== "轨道采集器") {
+                let e_cost = natural_production_line[NPId]["建筑数量"] * factory_info["耗能"];
+                if (natural_production_line[NPId]["增产点数"] != 0 && natural_production_line[NPId]["增产模式"] != 0) {
+                    e_cost *= game_data.proliferator_effect[natural_production_line[NPId]["增产点数"]]["耗电倍率"];
+                }
+                if (factory_name === "采矿机" || factory_name === "大型采矿机"
+                    || factory_name === "抽水机" || factory_name === "聚束液体汲取设施" || factory_name === "原油萃取站") {
+                    miner_energy_cost += e_cost;
+                } else {
+                    energy_cost += e_cost;
+                }
+            }
+        }
+        return {building_list, energy_cost, miner_energy_cost};
+    }
+
+    ({building_list, energy_cost, miner_energy_cost} = collect_energy(result_dict));
+
+    function get_factory_number(amount, item, accumulate = true) {
         const recipe_id = item_data[item][scheme_data.item_recipe_choices[item]];
         const scheme_recipe = scheme_data.scheme_for_recipe[recipe_id];
         const factories_type = game_data.recipe_data[recipe_id]["设施"];
@@ -304,6 +441,7 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
         const factory_per_yield = 1 / item_graph[item]["产出倍率"] / factory_info["倍率"];
         const offset = 0.49994 * 0.1 ** fixed_num;//未显示的部分进一法取整
         const build_number = amount / time_tick * factory_per_yield + offset;
+        if (!accumulate) return build_number;
         if (Math.ceil(build_number - 0.5 * 0.1 ** fixed_num) !== 0) {
             if (factory_name in building_list) {
                 building_list[factory_name] = Number(building_list[factory_name]) + Math.ceil(build_number - 0.5 * 0.1 ** fixed_num);
@@ -396,7 +534,7 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
         if (settings.hide_mines && ((i in mineralize_list) || Object.keys(game_data.recipe_data[recipe_id]["原料"]).length < 1)) {
             continue;
         }
-        let factory_number = get_factory_number(result_dict[i], i);
+        let factory_number = get_factory_number(result_dict[i], i, false);
         let from_side_products = Object.entries(side_products[i]).map(([from, amount]) =>
             <div key={from} className="text-nowrap">+{amount.toFixed(fixed_num)} (<ItemIcon item={from} size={is_mobile ? 18 : 26}/>)
             </div>
@@ -482,11 +620,18 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                 <div className="d-flex align-items-center text-nowrap">
                     <ItemIcon item={i} tooltip={is_compact} size={mob_icon}/>
                     <small className="ms-1 item-name-text">{i}</small>
+                    {i === settings.power_fuel &&
+                        <span className="fuel-row-tag" title="电力燃料：需求量按总电力折算，随用电自动变化">电力</span>}
                 </div>
             </td>
             {/* 分钟毛产出 */}
             <td className="text-center">
-                <RatioAdjustInput value={get_gross_output(result_dict[i], i)}/>
+                {i === settings.power_fuel
+                    ? <span data-tooltip="按总电力折算，不可直接编辑" className="fast-tooltip">
+                        {/* 与右侧燃料块同口径：不加进位偏移，小数位至少 3 位，避免两处数值看起来不一致 */}
+                        {result_dict[i].toFixed(Math.max(fixed_num, 3))}
+                    </span>
+                    : <RatioAdjustInput value={get_gross_output(result_dict[i], i)}/>}
                 {from_side_products}
             </td>
             {/* 所需工厂*数目 */}
@@ -495,7 +640,11 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                     <>
                         <div className="d-inline-flex align-items-center gap-1">
                             <ItemIcon item={factory_name} size={is_mobile ? 18 : 30}/>
-                            <RatioAdjustInput value={factory_number}/>
+                            {i === settings.power_fuel
+                                ? <span data-tooltip="随燃料需求自动变化，不可直接编辑" className="fast-tooltip">
+                                    {factory_number.toFixed(fixed_num)}
+                                </span>
+                                : <RatioAdjustInput value={factory_number}/>}
                         </div>
                     </>
                 }
@@ -506,6 +655,7 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                               compact={compact_mode}/></td>
             {/* 所选增产模式 */}
             <td><ProModeSelect recipe_id={recipe_id} onChange={change_pro_mode}
+                               recommend={pro_recommendations[i]}
                                choice={scheme_data.scheme_for_recipe[recipe_id]["增产模式"]}/></td>
             {/* 所选增产剂 */}
             <td><ProNumSelect onChange={change_pro_num}
@@ -524,29 +674,6 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                                        game_data={game_data} settings={settings}/>}
             </td>
         </tr>);
-    }
-
-    for (let NPId in natural_production_line) {
-        let recipe = game_data.recipe_data[item_data[natural_production_line[NPId]["目标物品"]][natural_production_line[NPId]["配方id"]]];
-        let factory_info = game_data.factory_data[recipe["设施"]][natural_production_line[NPId]["建筑"]];
-        const factory_name = factory_info["名称"];
-        if (factory_name in building_list) {
-            building_list[factory_name] = Number(building_list[factory_name]) + Math.ceil(natural_production_line[NPId]["建筑数量"]);
-        } else {
-            building_list[factory_name] = Math.ceil(natural_production_line[NPId]["建筑数量"]);
-        }
-        if (factory_name !== "轨道采集器") {
-            let e_cost = natural_production_line[NPId]["建筑数量"] * factory_info["耗能"];
-            if (natural_production_line[NPId]["增产点数"] != 0 && natural_production_line[NPId]["增产模式"] != 0) {
-                e_cost *= game_data.proliferator_effect[natural_production_line[NPId]["增产点数"]]["耗电倍率"];
-            }
-            if (factory_name === "采矿机" || factory_name === "大型采矿机"
-                || factory_name === "抽水机" || factory_name === "聚束液体汲取设施" || factory_name === "原油萃取站") {
-                miner_energy_cost += e_cost;
-            } else {
-                energy_cost += e_cost;
-            }
-        }
     }
 
     let building_rows = Object.entries(building_list).map(([building, count]) => (
@@ -689,6 +816,12 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                         </span>
                         <span className="energy-cost-unit-trailing">MW</span>
                     </span>}
+
+                {/* 燃料棒消耗：仅 mobile 布局时跟随预估电力显示 */}
+                {is_mobile && energy_cost + miner_energy_cost > 0 &&
+                    <FuelRodCost totalEnergyCost={energy_cost + miner_energy_cost}
+                                 previousTotalEnergyCost={historyValues?.[1]?.totalEnergyCost}
+                                 timeTick={time_tick} iconSize={mob_icon}/>}
             </div>
 
             {/* 原矿输入总需求 */}
@@ -750,6 +883,12 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                     </span>
                     <span className="energy-cost-unit-trailing">MW</span>
                 </span>}
+
+            {/* 燃料棒消耗 */}
+            {energy_cost + miner_energy_cost > 0 &&
+                <FuelRodCost totalEnergyCost={energy_cost + miner_energy_cost}
+                             previousTotalEnergyCost={historyValues?.[1]?.totalEnergyCost}
+                             timeTick={time_tick} iconSize={mob_icon}/>}
         </div>}
         </div>
 
@@ -832,6 +971,11 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                                         <tbody>{building_rows}</tbody>
                                     </table>
                                 </fieldset>}
+                            {/* 燃料棒消耗 */}
+                            {energy_cost + miner_energy_cost > 0 &&
+                                <FuelRodCost totalEnergyCost={energy_cost + miner_energy_cost}
+                                             previousTotalEnergyCost={historyValues?.[1]?.totalEnergyCost}
+                                             timeTick={time_tick} iconSize={mob_icon}/>}
                         </div>
                         {/* 预估电力 — 固定在底部 */}
                         {building_rows.length > 0 &&

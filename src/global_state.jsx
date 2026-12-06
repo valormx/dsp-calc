@@ -1,4 +1,5 @@
 import solver from "javascript-lp-solver";
+import {advise_proliferator_mode} from "./proliferate_advice.js";
 
 function uniq(arr) {
     return Array.from(new Set(arr));
@@ -86,6 +87,9 @@ export class GlobalState {
 
     item_list;
     key_item_list;
+
+    #item_price_cache = null;
+    #recommend_cache = null;
 
     constructor(game_info, scheme_data, settings) {
         console.log("mods", game_info.game_data.mods);
@@ -388,6 +392,7 @@ export class GlobalState {
 
     /** 取得每一个物品的历史产出 */
     #get_item_price() {
+        if (this.#item_price_cache) return this.#item_price_cache;
         let item_graph = this.item_graph;
         let item_list = this.item_list;
         let key_item_list = this.key_item_list;
@@ -450,7 +455,65 @@ export class GlobalState {
                 }
             }
         }
+        this.#item_price_cache = item_price;
         return item_price;
+    }
+
+    /**
+     * 按当前成本权重，为每个物品当前选中的配方给出增产模式建议
+     * @returns {Object<string, {mode:number, K:number, S:number, ratio:number|null, threshold:number,
+     *          cost_speedup:number, cost_extra:number}>} 键为物品名，mode 1=加速 2=增产
+     */
+    proliferate_recommendations() {
+        if (this.#recommend_cache) return this.#recommend_cache;
+        let game_data = this.game_data;
+        let scheme_data = this.scheme_data;
+        let cost_weight = scheme_data.cost_weight;
+        let mineralize_list = this.settings.mineralize_list || {};
+        let item_price = this.#get_item_price();
+
+        let material_costs = {};
+        for (let item in item_price) {
+            material_costs[item] = item_price[item]["累计成本"] || 0;
+        }
+
+        // 未喷涂增产剂时按可用的最高级估算，便于直接给出该选哪种模式
+        let proliferator_data = game_data.proliferator_data;
+        let max_pro_num = proliferator_data[proliferator_data.length - 1]["增产点数"];
+
+        let recommendations = {};
+        for (let item in this.item_data) {
+            if (item in mineralize_list) continue;
+            let recipe_id = this.item_data[item][scheme_data.item_recipe_choices[item]];
+            let recipe = game_data.recipe_data[recipe_id];
+            let scheme_recipe = scheme_data.scheme_for_recipe[recipe_id];
+            let building = game_data.factory_data[recipe["设施"]][scheme_recipe["建筑"]];
+            if (!building) continue;
+            let layers = building["名称"].endsWith("研究站") ? this.settings.stack_research_lab : 1;
+            let pro_num = scheme_recipe["增产点数"];
+            let assumed = false;
+            if (!pro_num) {
+                pro_num = max_pro_num;
+                assumed = true;
+            }
+            let advice = advise_proliferator_mode({
+                recipe: recipe,
+                item: item,
+                building: building,
+                layers: layers,
+                cost_weight: cost_weight,
+                effect: game_data.proliferator_effect[pro_num],
+                pro_num: pro_num,
+                material_costs: material_costs,
+            });
+            if (advice) {
+                advice.assumed = assumed;
+                recommendations[item] = advice;
+            }
+        }
+
+        this.#recommend_cache = recommendations;
+        return recommendations;
     }
 
     /** 主要计算逻辑 */
@@ -702,8 +765,6 @@ export class GlobalState {
         // console.log(model);
         let results = solver.Solve(model);
         //求解线性规划，解得满足需求时每个item对应的item_graph的执行次数
-        console.log("model", model);
-        console.log("results", results);
         let lp_cost = 0;
         if ("result" in results) {
             lp_cost = results["result"];

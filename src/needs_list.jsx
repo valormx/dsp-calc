@@ -1,8 +1,12 @@
 import {useContext, useEffect, useRef, useState} from 'react';
-import {FaRegSave, FaRegFolderOpen, FaTrash, FaPlusCircle, FaPlusSquare, FaGem, FaIndustry} from 'react-icons/fa';
+import {
+    FaRegSave, FaRegFolderOpen, FaTrash, FaPlusCircle, FaPlusSquare, FaGem, FaIndustry,
+    FaFileExport, FaFileImport
+} from 'react-icons/fa';
 import {GameInfoContext, GlobalStateContext, SettingsSetterContext} from './contexts';
 import {ItemIcon} from './icon';
 import {ItemSelect} from './item_select';
+import {build_needs_export, needs_filename, parse_needs_import} from './needs_io';
 
 function get_item_data(game_data) {
     //通过读取配方表得到配方中涉及的物品信息，item_data中的键名为物品名，键值为
@@ -174,6 +178,74 @@ export function NeedsListStorage({needs_list, set_needs_list}) {
         set_all_scheme(all_scheme_copy);
     }//保存生产策略
 
+    const is_min = global_state.settings.is_time_unit_minute;
+    const file_ref = useRef(null);
+
+    function summarize(items, limit = 8) {
+        const shown = items.slice(0, limit).join("、");
+        return items.length > limit ? `${shown} 等 ${items.length} 个` : shown;
+    }
+
+    function export_() {
+        const count = Object.keys(needs_list).length;
+        if (count === 0) {
+            alert("当前需求列表为空，没有可导出的内容");
+            return;
+        }
+        const payload = build_needs_export({needs: needs_list, game_name, is_min});
+        const blob = new Blob([JSON.stringify(payload, null, 4)], {type: "application/json"});
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = needs_filename(game_name);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function import_text(text) {
+        const res = parse_needs_import(text, {
+            valid_items: new Set(game_info.all_target_items),
+            is_min,
+        });
+        if (!res.ok) {
+            alert(`导入失败：${res.error}`);
+            return;
+        }
+        const imported = Object.keys(res.needs).length;
+        if (imported === 0) {
+            const detail = [
+                res.unknown.length ? `不在当前版本：${summarize(res.unknown)}` : "",
+                res.invalid.length ? `数量非法：${summarize(res.invalid)}` : "",
+            ].filter(Boolean).join("；");
+            alert(`没有可导入的有效需求${detail ? `（${detail}）` : ""}`);
+            return;
+        }
+        const current = Object.keys(needs_list).length;
+        const notes = [];
+        if (current > 0) notes.push(`将整体替换当前 ${current} 项需求（原有需求不会保留）`);
+        if (res.game_name && res.game_name !== game_name) notes.push(`文件来自「${res.game_name}」，当前为「${game_name}」`);
+        if (res.converted) notes.push(`速率单位已从 /${res.source_unit} 换算为 /${is_min ? "min" : "sec"}`);
+        if (res.unknown.length) notes.push(`跳过 ${res.unknown.length} 个当前版本不存在的物品：${summarize(res.unknown)}`);
+        if (res.invalid.length) notes.push(`跳过 ${res.invalid.length} 个数量非法的条目：${summarize(res.invalid)}`);
+        if (notes.length > 0 && !confirm([`确认导入 ${imported} 项需求？`, ...notes].join("\n"))) {
+            return;
+        }
+        set_needs_list(res.needs);
+    }
+
+    async function import_file(e) {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";//清空以便重复选择同一个文件
+        if (!file) return;
+        try {
+            import_text(await file.text());
+        } catch (err) {
+            alert(`读取文件失败：${err.message}`);
+        }
+    }
+
     let dd_load_list = Object.keys(all_scheme).map(scheme_name => (
         <li key={scheme_name}>
             <a className="dropdown-item cursor-pointer"
@@ -206,6 +278,19 @@ export function NeedsListStorage({needs_list, set_needs_list}) {
                 <span className="compact-hide-text">删除</span>
             </button>
             <ul className="dropdown-menu">{dd_delete_list}</ul>
+            <button className="btn btn-outline-secondary d-inline-flex align-items-center gap-1"
+                    type="button" onClick={export_} title="导出需求列表为 JSON 文件">
+                <FaFileExport className="compact-show"/>
+                <span className="compact-hide-text">导出</span>
+            </button>
+            <button className="btn btn-outline-secondary d-inline-flex align-items-center gap-1"
+                    type="button" onClick={() => file_ref.current && file_ref.current.click()}
+                    title="从 JSON 文件导入需求列表（会替换当前需求）">
+                <FaFileImport className="compact-show"/>
+                <span className="compact-hide-text">导入</span>
+            </button>
+            <input ref={file_ref} type="file" accept=".json,application/json" className="d-none"
+                   onChange={import_file}/>
         </div>
     </div>;
 }
