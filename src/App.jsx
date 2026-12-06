@@ -147,23 +147,26 @@ function GameVersion({needs_list, set_needs_list}) {
     </div>;
 }
 
-/** 全局物流等级选择：传送带 / 分拣器（分拣器按 1 格距离计算）。 */
+/** 全局物流等级选择：传送带 / 进料分拣器 / 出料分拣器（分拣器按 1 格距离计算）。 */
 function LogisticsSettings() {
     const settings = useContext(SettingsContext);
     const set_settings = useContext(SettingsSetterContext);
     const belt = get_belt_level(settings.belt_level);
-    const sorter = get_sorter_level(settings.sorter_level);
+    const sorter_in = get_sorter_level(settings.sorter_level_in);
+    const sorter_out = get_sorter_level(settings.sorter_level_out);
+    const describe = s => s.auto ? '自动匹配' : `${s.short} ${s.speed * s.stack}/s`;
     return <div className="d-flex gap-2 align-items-center flex-wrap mt-2">
         <span className="text-nowrap small">传送带</span>
-        <Select size="small" style={{minWidth: 215}} options={BELT_OPTIONS}
+        <Select size="small" style={{minWidth: 205}} options={BELT_OPTIONS}
                 value={settings.belt_level} onChange={v => set_settings({belt_level: v})}/>
-        <span className="text-nowrap small">分拣器（1格距离）</span>
-        <Select size="small" style={{minWidth: 225}} options={SORTER_OPTIONS}
-                value={settings.sorter_level} onChange={v => set_settings({sorter_level: v})}/>
+        <span className="text-nowrap small">进料分拣器</span>
+        <Select size="small" style={{minWidth: 195}} options={SORTER_OPTIONS}
+                value={settings.sorter_level_in} onChange={v => set_settings({sorter_level_in: v})}/>
+        <span className="text-nowrap small">出料分拣器</span>
+        <Select size="small" style={{minWidth: 195}} options={SORTER_OPTIONS}
+                value={settings.sorter_level_out} onChange={v => set_settings({sorter_level_out: v})}/>
         <span className="text-nowrap small text-muted">
-            当前：{belt.name} {belt.speed}/s · {sorter.auto
-                ? '分拣器按各产线设备等级自动匹配'
-                : `${sorter.name} ${sorter.speed * sorter.stack}/s`}
+            {belt.name} {belt.speed}/s · 进料 {describe(sorter_in)} · 出料 {describe(sorter_out)}
         </span>
     </div>;
 }

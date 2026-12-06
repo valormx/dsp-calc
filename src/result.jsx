@@ -237,29 +237,250 @@ const isEqual = (obj1, obj2) => {
 
 /**
  * 单行「物流上限」：按全局选择的传送带 / 分拣器等级，
- * 注明每种原料一条进料带、出料单独一条带时，产线最多能串联多少台当前工厂。
- * 每条流每台固定 1 个分拣器，分拣器不足时提示升级档位而不是增加分拣器数量。
+ * 先按带速算出这条带能串多少台当前工厂（与爪无关），
+ * 再检查进料 / 出料两套分拣器在这个台数下够不够用。
+ * 出料侧还要扛得住 N 台满载的总产出，扛不住就说明必须上集装分拣器（普通爪不堆叠）。
  * 也供 natural_production_line.jsx 的「现有产线」行复用。
+ *
+ * need_count 是该行实际要摆的设备台数，用来算「需要几条产线 / 几个物流塔」。
  */
-export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_data, settings}) {
+export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_data, settings,
+                                      need_count}) {
     const belt = get_belt_level(settings.belt_level);
-    const sorter = get_sorter_level(settings.sorter_level);
-    const cap = compute_line_capacity(recipe, factory_info, scheme_recipe, game_data, settings, belt, sorter);
+    const sorter_in = get_sorter_level(settings.sorter_level_in);
+    const sorter_out = get_sorter_level(settings.sorter_level_out);
+    const cap = compute_line_capacity(recipe, factory_info, scheme_recipe, game_data, settings,
+        belt, sorter_in, sorter_out);
     if (!cap) return <span className="text-muted">—</span>;
+    // 这一行实际要摆多少台设备（来自求解结果），据此算「需要几条产线」；
+    // 没传（如自然产线还没填建筑数量）就按推荐上限估。
+    const need_total = Number(need_count) || 0;
 
     const limit_text = cap.belt_limit > 9999 ? '≥9999' : `≤ ${cap.belt_limit}`;
-    const sorter_label = `${cap.sorter_auto ? '自动 → ' : ''}${cap.sorter.name}`;
+    const fmt = v => v >= 10 ? v.toFixed(0) : v.toFixed(2);
+
+    // 单侧摘要：档位 + 该档实际速率；扛不住满载时直接给出该换哪一档
+    function side_text(side) {
+        if (!side) return null;
+        if (!side.sorter_ok) return `⚠ 需 ${side.required.short} 以上`;
+        if (!side.belt_full) return `⚠ 需 ${side.required.short} · 满载 ${fmt(side.full_load)}/s`;
+        return `${side.sorter.short} ${side.speed}/s ✓`;
+    }
+
+    // 单侧压成一行：档位（够/不够）+ 带速口径。多原料按侧汇总，明细看表格各行即可
+    function side_tooltip(side) {
+        if (!side) return null;
+        const head = `${side.kind} ${side.belt_count} 条带 → ` + (side.ok
+            ? `${side.sorter.short} ${side.speed}/s ✓`
+            : side.sorter_ok
+                ? `${side.sorter.short} ${side.speed}/s`
+                : `⚠ 需 ${side.required.short} 以上（现 ${side.sorter.short} ${side.speed}/s）`);
+        let note;
+        if (side.kind === '进料') {
+            note = `带速 ${side.belt_capacity}/s，包裹由上游形成，爪只负责取料`;
+        } else if (side.belt_full) {
+            note = `${side.stack > 1 ? `${side.stack} 堆叠，` : ''}`
+                + `${side.belt_limit} 台满载 ${fmt(side.full_load)}/s`;
+        } else {
+            note = `⚠ ${side.belt_limit} 台满载 ${fmt(side.full_load)}/s，非堆叠爪只搬 ${side.belt_capacity}/s，需集装`;
+        }
+        return `${head}｜${note}`;
+    }
+
+    // 星际物流塔推荐配置：先看「一个塔进出通吃」够不够，不够才拆成进料塔 + 出料塔。
+    // 塔共 12 个带口（每口可进可出，方向由传送带朝向决定）+ 5 个物品槽，
+    // 单塔方案里这两样都要被「进 + 出」同时分摊：
+    //   ① 带口：1 条线占 (进种类 + 出种类) 个口 → 最多 floor(12 / 该数) 条线；
+    //   ② 运力：单塔约 600 个/s（载重 1000 × 10 船、充能 300 MW、同星系），
+    //      推荐只用 80%（480）吸收发船抖动 → 进出合计流量算；
+    //   ③ 槽位：进出种类之和不能超 5 格。
+    // 拆成两塔后两侧各 12 口、各 5 槽，1 条线每侧只占该侧种类数，线数翻倍但多一个塔。
+    // 流量按「该侧所有流的速率之和 × 每条线台数」算：多原料是一条线要吃下全部原料，
+    // 不能只按最快的单条带估。
+    //
+    // 多原料配方（宇宙矩阵 6 种原料 1 种产物）装不进单塔 5 格，只能拆；拆开时出料塔
+    // 只坐 1 种产物、富余 4 槽，把 1~2 种微量原料改成「星际需求」由它代收，
+    // 进料塔的槽位和带口同时减压，代价是出料塔的槽位 / 带口 / 运力。
+    // 所以拆塔方案穷举「代收 0/1/2 种」，再按「塔数最少，其次线数最多」挑最优。
+    const TOWER_PORTS = 12;
+    const TOWER_SLOTS = 5;      // 星际塔 5 个物品槽（行星塔 4 个）
+    const TOWER_SPILLOVER = 2;  // 最多代收 2 种原料
+    const TOWER_LINES = 4;      // 默认最多推荐 4 条线，留余量
+    const TOWER_LIMIT = 600;
+    const TOWER_TARGET = 480;   // 推荐只用 80% 运力
+
+    const has_in = !!cap.input;
+    const has_out = !!cap.output;
+    const in_count = has_in ? Math.max(1, cap.input_belt_count) : 0;
+    const out_count = has_out ? Math.max(1, cap.output_belt_count) : 0;
+    const line_flow_in = has_in
+        ? cap.input.flows.reduce((s, f) => s + f.rate, 0) * cap.belt_limit : 0;
+    const line_flow_out = has_out
+        ? cap.output.flows.reduce((s, f) => s + f.rate, 0) * cap.belt_limit : 0;
+
+    // 「够不够」的基准：这行实际要摆 need_total 台，每线 cap.belt_limit 台 → 需要几条线。
+    // 没拿到台数（自然产线还没填建筑数量）就按推荐上限估。
+    const need_lines = need_total > 0
+        ? Math.max(1, Math.ceil(need_total / Math.max(1, cap.belt_limit) - 1e-9)) : null;
+    const want_lines = Math.min(TOWER_LINES, need_lines ?? TOWER_LINES);
+
+    // ① 单塔兼作进出（优先方案）：一个塔的 12 个带口 + 5 个物品槽要同时装下「进 + 出」。
+    //    1 条线占 (进种类 + 出种类) 个口，运力按进出合计流量算，槽位按合计种类算。
+    //    12 个口被进出分摊后线数会掉一半，但能省掉一整个塔 —— 先看它够不够。
+    const both_kinds = in_count + out_count;
+    const both_flow = line_flow_in + line_flow_out;
+    const single_slots_ok = both_kinds > 0 && both_kinds <= TOWER_SLOTS;
+    const single_by_port = both_kinds > 0 ? Math.floor(TOWER_PORTS / both_kinds) : Infinity;
+    const single_by_power = both_flow > 0 ? Math.floor(TOWER_TARGET / both_flow) : Infinity;
+    const single_lines = single_slots_ok
+        ? Math.max(0, Math.min(TOWER_LINES, single_by_port, single_by_power)) : 0;
+
+    // ② 拆成「进料塔 + 出料塔」：两侧各 12 口、各 5 槽，1 条线每侧只占该侧种类数，
+    //    线数比单塔翻倍。原料装不进 5 槽时，出料塔富余的槽还能代收 1~2 种微量原料。
+    //    代收候选按速率升序挑（对出料塔运力影响最小），且必须给进料塔留至少 1 种。
+    const spill_max = has_in
+        ? Math.max(0, Math.min(TOWER_SPILLOVER,
+            Math.max(0, TOWER_SLOTS - out_count), in_count - 1))
+        : 0;
+    const spill_pool = has_in
+        ? [...cap.input.flows].sort((a, b) => a.rate - b.rate).slice(0, spill_max)
+        : [];
+    const spill_flow_of = n =>
+        spill_pool.slice(0, n).reduce((s, f) => s + f.rate, 0) * cap.belt_limit;
+
+    // 该侧没有这个约束时用 Infinity 表示，最后和 TOWER_LINES 一起收敛
+    function tower_plan(spill) {
+        const in_n = in_count - spill;
+        const out_n = out_count + spill;
+        const flow_in = line_flow_in - spill_flow_of(spill);
+        const flow_out = line_flow_out + spill_flow_of(spill);
+        const in_by_port = in_n > 0 ? Math.floor(TOWER_PORTS / in_n) : Infinity;
+        const out_by_port = out_n > 0 ? Math.floor(TOWER_PORTS / out_n) : Infinity;
+        const in_by_power = flow_in > 0 ? Math.floor(TOWER_TARGET / flow_in) : Infinity;
+        const out_by_power = flow_out > 0 ? Math.floor(TOWER_TARGET / flow_out) : Infinity;
+        const by_port = Math.min(in_by_port, out_by_port);
+        const by_power = Math.min(in_by_power, out_by_power);
+        // 0 是有效值（一条线就超 480），不能当成「没数据」被 || 吞掉
+        const lines = Math.max(1, Math.min(TOWER_LINES, by_port, by_power));
+        const towers_for = (n, flow) => n <= 0 ? 0
+            : Math.max(1, Math.ceil(n / TOWER_SLOTS), Math.ceil(lines * flow / TOWER_LIMIT));
+        const in_towers = towers_for(in_n, flow_in);
+        const out_towers = towers_for(out_n, flow_out);
+        return {spill, in_n, out_n, flow_in, flow_out, by_port, by_power,
+            lines, in_towers, out_towers, towers: in_towers + out_towers};
+    }
+
+    const plans = [];
+    for (let s = 0; s <= spill_pool.length; s++) plans.push(tower_plan(s));
+    // 拆塔方案内部：先比塔数，塔数相同再比线数
+    const split_best = plans.reduce((a, b) =>
+        (b.towers < a.towers || (b.towers === a.towers && b.lines > a.lines)) ? b : a);
+
+    // 选型：单塔带得够需要的线数就用它（省一个塔），带不够才拆
+    const use_single = single_lines >= want_lines;
+    const sel = use_single
+        ? {single: true, spill: 0, in_n: in_count, out_n: out_count,
+            flow_in: line_flow_in, flow_out: line_flow_out,
+            by_port: single_by_port, by_power: single_by_power,
+            lines: single_lines, in_towers: 0, out_towers: 0, towers: 1}
+        : split_best;
+    // 实际推荐线数：能力上限与需求取小（这行只要 1 条线，就别写 4 条）
+    const lines = Math.max(1, Math.min(sel.lines, want_lines));
+
+    const used_in = lines * sel.flow_in;
+    const used_out = lines * sel.flow_out;
+    const tower_share = sel.single
+        ? (used_in + used_out) / TOWER_LIMIT
+        : Math.max(sel.in_towers ? used_in / sel.in_towers : 0,
+            sel.out_towers ? used_out / sel.out_towers : 0) / TOWER_LIMIT;
+
+    const tower_head = [];
+    if (sel.in_towers > 0) tower_head.push(`${sel.in_towers} 进料`);
+    if (sel.out_towers > 0) tower_head.push(`${sel.out_towers} 出料`);
+    const tower_name = sel.single
+        ? `1 个（${has_in && has_out ? '进出共用' : has_in ? '仅进料' : '仅出料'}）`
+        : tower_head.join(' + ');
+    const tower_line = `星际物流塔 ${tower_name} + ${lines} 条产线`
+        + `（${cap.belt_limit * lines} 台）· `
+        + [has_in ? `进料 ${fmt(used_in)}` : null, has_out ? `出料 ${fmt(used_out)}` : null]
+            .filter(Boolean).join(' / ')
+        + ` 个/s（占单塔 ${(tower_share * 100).toFixed(0)}%）`;
+
+    // 代收只属于拆塔方案：单塔方案里所有种类本来就挤在同一个塔的 5 格里
+    const spill_names = spill_pool.slice(0, sel.spill).map(f => f.name);
+    const slot_line = sel.spill > 0
+        ? `  分摊 ${in_count} 种原料 → 出料塔代收 ${sel.spill} 种（${spill_names.join('、')}）`
+            + `：进料塔 ${sel.in_n} 槽 + 出料塔 ${sel.out_n} 槽`
+        : (!sel.single && in_count > TOWER_SLOTS
+            ? `  ⚠ 出料塔坐满 ${out_count} 种产物，无富余槽位代收 → 进料要 ${sel.in_towers} 个塔`
+            : null);
+
+    // 三条约束写成一行：带口 / 运力 各自够几条，最后取几条并归因
+    const port_per_line = sel.in_n > 0
+        ? `${sel.in_n} 进 + ${sel.out_n} 出` : `${sel.out_n} 出`;
+    const bound_text = v => Number.isFinite(v) ? String(v) : '不限';
+    let tone;
+    if (need_lines && sel.lines >= need_lines) {
+        tone = `需求 ${need_lines} 条，够用`;
+    } else if (sel.lines >= TOWER_LINES) {
+        tone = `余量足，按上限取 ${TOWER_LINES} 条`;
+    } else if (sel.by_port <= sel.by_power) {
+        tone = `带口只够 ${sel.lines} 条`;
+    } else {
+        tone = `运力只够 ${sel.lines} 条`;
+    }
+    const edge_line = `  约束 ${sel.single ? '单塔' : '1 线'} ${port_per_line} 口/线`
+        + ` → 带口 ${bound_text(sel.by_port)} 条`
+        + ` · 运力 ${sel.by_power < 1 ? '1 线就超' : bound_text(sel.by_power) + ' 条'}`
+        + ` → 取 ${lines} 条（${tone}）`;
+
+    // 选型说明：为什么用/不用单塔（只有进出两侧的配方才谈得上拆不拆）
+    const single_why = !single_slots_ok
+        ? `${both_kinds} 种 > ${TOWER_SLOTS} 槽，单塔装不下`
+        : single_by_port <= single_by_power
+            ? `单塔 1 线占 ${both_kinds} 口，只够 ${single_lines} 条`
+            : `单塔运力只够 ${single_lines} 条`;
+    const alt_line = has_in && has_out
+        ? (sel.single
+            ? (split_best.lines > sel.lines
+                ? `  对比 拆成进料塔 + 出料塔能到 ${split_best.lines} 条，但要多一个塔`
+                : `  对比 拆成进料塔 + 出料塔也只有 ${split_best.lines} 条，多一个塔不划算`)
+            : `  对比 ${single_why} → 拆开能到 ${sel.lines} 条`)
+        : null;
+
+    // 一侧超过 1 个塔时说清原因（槽位还是运力）
+    const over = [];
+    const why = (n, count, slots) =>
+        slots >= n ? `${count} 种 > ${TOWER_SLOTS} 槽` : `运力超 ${TOWER_LIMIT} 个/s`;
+    if (sel.in_towers > 1) over.push(`进料 ${sel.in_towers} 个（${why(sel.in_towers, sel.in_n, Math.ceil(sel.in_n / TOWER_SLOTS))}）`);
+    if (sel.out_towers > 1) over.push(`出料 ${sel.out_towers} 个（${why(sel.out_towers, sel.out_n, Math.ceil(sel.out_n / TOWER_SLOTS))}）`);
+    // 需求线数超出一套配置的能力 → 明确说要按配比复制几组
+    const short_line = (need_lines && lines < need_lines)
+        ? `  ⚠ 需求 ${need_lines} 条产线，一套只够 ${lines} 条 → 整套复制 ${Math.ceil(need_lines / lines)} 组`
+        : null;
+    const tower_more = [over.length ? `  ⚠ 塔不够：${over.join('、')}` : null, short_line]
+        .filter(Boolean).join('\n') || null;
+
+    const tower_edge = [
+        in_count > 1 && has_in
+            ? `  进料 ${in_count} 种合计 ${fmt(line_flow_in)} 个/s（1 线 × ${cap.belt_limit} 台）`
+            : null,
+        slot_line,
+        edge_line,
+        alt_line,
+        tower_more,
+    ].filter(Boolean).join('\n');
+
     const tooltip = [
-        `传送带：${belt.name} ${cap.belt_speed} 个/s（每种原料各一条进料带，出料单独一条带）`,
-        `瓶颈：${cap.bottleneck_item} ${cap.bottleneck_kind}带 ${cap.max_rate.toFixed(3)} 个/s`,
-        `一条带最多串联 ${cap.belt_limit} 台 ${cap.factory_name}`,
-        `共需 ${cap.input_belt_count} 条进料带 + ${cap.output_belt_count} 条出料带`,
-        `分拣器：${sorter_label} ${cap.sorter_speed} 个/s（1 格距离，每条流每台固定 1 个）`,
-        cap.sorter_ok
-            ? (cap.sorter_auto ? '已按本行设备速率自动匹配，并留一档余量' : '当前分拣器可让设备满速')
-            : `分拣器等级不足，设备无法满速；至少需 ${cap.required_sorter.name}，推荐 ${cap.suggested_sorter.name}`,
-        '口径：各条流分别计算并取最小上限；混带、多带并联、2~3 格分拣器降速未计入。',
-    ].join('\n');
+        `传送带 ${belt.name} ${cap.belt_speed}/s → 一条带 ≤ ${cap.belt_limit} 台 ${cap.factory_name}`,
+        `瓶颈 ${cap.bottleneck_item} ${cap.bottleneck_kind}带 ${cap.max_rate.toFixed(3)} 个/s`,
+        side_tooltip(cap.input),
+        side_tooltip(cap.output),
+        tower_line,
+        tower_edge,
+        `口径 混带 / 多带并联 / 2~3 格爪降速未计入；单塔约 ${TOWER_LIMIT} 个/s`
+            + `（载重 1000 × 10 船、充能 300 MW、起送量 100%）`,
+    ].filter(Boolean).join('\n');
 
     return <div className="text-nowrap" title={tooltip} style={{lineHeight: 1.3}}>
         <div>
@@ -269,14 +490,12 @@ export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_dat
         <small className="text-muted d-block logistics-detail">
             {cap.bottleneck_item} {cap.bottleneck_kind}带 {cap.max_rate.toFixed(2)}/s · {belt.name} {cap.belt_speed}/s
         </small>
-        <small className="text-muted d-block logistics-detail">
-            进料带 {cap.input_belt_count} 条 · 出料带 {cap.output_belt_count} 条
-        </small>
-        <small className={`d-block logistics-detail ${cap.sorter_ok ? 'text-muted' : 'text-warning'}`}>
-            {cap.sorter_ok
-                ? `${sorter_label} ${cap.sorter_speed}/s ✓`
-                : `⚠ 至少需 ${cap.required_sorter.name}，推荐 ${cap.suggested_sorter.name}`}
-        </small>
+        {cap.input && <small className={`d-block logistics-detail ${cap.input.ok ? 'text-muted' : 'text-warning'}`}>
+            进料带 {cap.input.belt_count} 条 → {side_text(cap.input)}
+        </small>}
+        {cap.output && <small className={`d-block logistics-detail ${cap.output.ok ? 'text-muted' : 'text-warning'}`}>
+            出料带 {cap.output.belt_count} 条 → {side_text(cap.output)}
+        </small>}
     </div>;
 }
 
@@ -671,7 +890,8 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                     <LogisticsCapacity recipe={game_data.recipe_data[recipe_id]}
                                        factory_info={factory_info}
                                        scheme_recipe={scheme_data.scheme_for_recipe[recipe_id]}
-                                       game_data={game_data} settings={settings}/>}
+                                       game_data={game_data} settings={settings}
+                                       need_count={Math.ceil(factory_number)}/>}
             </td>
         </tr>);
     }
@@ -762,7 +982,7 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
                 <th width={180}>增产模式</th>
                 <th width={160}>增产剂</th>
                 <th width={170}>工厂类型</th>
-                <th width={190} title="按当前传送带 / 分拣器等级，一条带最多能串联多少台该产线的工厂">物流上限</th>
+                <th width={205} title="按当前传送带 / 分拣器等级，一条带最多能串联多少台该产线的工厂；进料与出料的分拣器分别计算">物流上限</th>
             </tr>
             </thead>
             <tbody className="table-group-divider">

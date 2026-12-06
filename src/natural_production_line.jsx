@@ -94,7 +94,8 @@ function NplRow({row, set_row, remove_row}) {
         {/* 物流上限：与结果表格共用第 9 列 */}
         <td className="text-center">
             <LogisticsCapacity recipe={recipe} factory_info={selected_building}
-                               scheme_recipe={row} game_data={game_data} settings={settings}/>
+                               scheme_recipe={row} game_data={game_data} settings={settings}
+                               need_count={Number(row["建筑数量"]) || 0}/>
         </td>
     </tr>;
 }

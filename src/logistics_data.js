@@ -10,11 +10,19 @@
  *   2. 每条「物料流」= 一种原料的进料 或 一种产物的出料，各自独占一条传送带；
  *      该流单台每秒吞吐 = 配方中该物料数量 × 每秒轮数（出料再乘增产倍率）。
  *      同一物品若既是原料又是产物，也按两条独立的带分别计算，不合并。
- *   3. 每条流上每台设备固定配 1 个分拣器（1 格距离），不存在一条流配多个分拣器的情况：
- *      - 带速约束：N × 单台速率 ≤ 带速 → 该流最多串联 floor(带速 / 单台速率) 台。
- *      - 分拣器约束：单台速率 ≤ 分拣器速率；否则设备无法满速，必须升级分拣器等级。
- *   4. 整条产线的上限 = 各条流中最小的带上限，并单独注明瓶颈是哪条带。
- *   5. 分拣器可选「自动」：每行按自身工厂速率选推荐档（高一档余量），
+ *   3. 每条流上每台设备固定配 1 个分拣器（1 格距离），不存在一条流配多个分拣器的情况。
+ *   4. 台数上限只由传送带运力决定：该侧最多串联 floor(带速 / 单台速率) 台，与爪用什么档位无关。
+ *      进料侧、出料侧各算一次，整条线取较小的那个，并注明瓶颈在哪一侧的哪条带。
+ *   5. 再检查分拣器在这个台数下够不够用，分两件事：
+ *      - 单台速率 ≤ 分拣器速率，否则设备饿料 / 堵料，只能升级爪；
+ *      - 出料侧还要扛得住 N 台满载的总产出：带上实际吞吐 = 包裹速率 × min(带堆叠, 爪堆叠)。
+ *        4 堆叠带的 120/s 用不堆叠的普通爪只能走 30/s，装满就会堵在产品端，
+ *        所以只要满载产出超过这个数，出料侧就必须改用集装分拣器。
+ *        进料侧不受此限——带上的包裹由上游产线形成，本线进料爪只负责取料。
+ *   6. 进料与出料的分拣器分别计算：两组的吞吐速率通常不同（出料还叠增产倍率），
+ *      实际布局里也允许进料用低速爪、出料用高速爪。每组各取组内最高速率的流定档。
+ *   7. 分拣器可选「自动」：进料侧按设备消耗速率选档（留一档余量）；
+ *      出料侧按「满载总产出」选档，所以 4 堆叠带下的出料侧会自动落到集装分拣器。
  *      因为不同产线可能用不同等级的工厂，自动档按行计算而不改动全局设置。
  *
  * 注意：混带、多带并联、分拣器跨 2~3 格降速等情况不在估算范围内。
@@ -29,10 +37,10 @@ export const BELT_LEVELS = [
 ];
 
 export const SORTER_LEVELS = [
-    {value: 1, name: '分拣器 Mk.I', icon: '分拣器', speed: 1.5, stack: 1},
-    {value: 2, name: '高速分拣器 Mk.II', icon: '高速分拣器', speed: 3, stack: 1},
-    {value: 3, name: '极速分拣器 Mk.III', icon: '极速分拣器', speed: 6, stack: 1},
-    {value: 4, name: '集装分拣器 · 4堆叠', icon: '集装分拣器', speed: 10, stack: 4},
+    {value: 1, name: '分拣器 Mk.I', short: 'Mk.I', icon: '分拣器', speed: 1.5, stack: 1},
+    {value: 2, name: '高速分拣器 Mk.II', short: 'Mk.II', icon: '高速分拣器', speed: 3, stack: 1},
+    {value: 3, name: '极速分拣器 Mk.III', short: 'Mk.III', icon: '极速分拣器', speed: 6, stack: 1},
+    {value: 4, name: '集装分拣器 · 4堆叠', short: '集装', icon: '集装分拣器', speed: 10, stack: 4},
 ];
 
 export const DEFAULT_BELT_LEVEL = 3;
@@ -44,6 +52,7 @@ export const AUTO_SORTER_LEVEL = 0;
 export const AUTO_SORTER = {
     value: AUTO_SORTER_LEVEL,
     name: '自动（按设备匹配）',
+    short: '自动',
     icon: null,
     speed: 0,
     stack: 1,
@@ -77,10 +86,11 @@ export function get_sorter_level(value) {
  * @param {object} game_data     含 proliferator_effect
  * @param {object} settings     含 acc_rate / inc_rate
  * @param {object} belt         BELT_LEVELS 中的一项
- * @param {object} sorter       SORTER_LEVELS 中的一项，或 AUTO_SORTER（按行自动匹配）
+ * @param {object} sorter_in    进料分拣器：SORTER_LEVELS 中的一项，或 AUTO_SORTER
+ * @param {object} sorter_out   出料分拣器：同上
  * @returns {object|null} 计算结果；无配方或数据异常时返回 null
  */
-export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_data, settings, belt, sorter) {
+export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_data, settings, belt, sorter_in, sorter_out) {
     if (!recipe || !factory_info) return null;
     const recipe_time = Number(recipe['时间']);
     const building_speed = Number(factory_info['倍率']);
@@ -118,6 +128,7 @@ export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_
     if (flows.length === 0) return null;
 
     const belt_speed = belt.speed;
+    const belt_pack_rate = belt_speed / belt.stack;   // 包裹数/秒
 
     // 能喂饱某条流的最低分拣器档位；连最高档都不够时返回最高档。
     function min_sorter_for(rate) {
@@ -125,54 +136,111 @@ export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_
             || SORTER_LEVELS[SORTER_LEVELS.length - 1];
     }
 
+    // 推荐档位 = 最低要求再高一档，留出余量
+    // （实践中 Mk.III 制造台不会只配刚好够用的分拣器，而是配极速分拣器）。
+    function next_sorter(sorter) {
+        return SORTER_LEVELS.find(x => x.value === sorter.value + 1) || sorter;
+    }
+
+    // 某个档位下这条带实际能通过的物品数：
+    //  - 进料侧：包裹由上游产线形成，带的吞吐就是标称带速，与本线进料爪无关；
+    //  - 出料侧：包裹由本线出料爪放上去，堆叠数只能取「带堆叠数」与「爪堆叠数」的较小值，
+    //    普通爪一次只放 1 个，4 堆叠带的 120/s 实际只有 30/s。
+    function belt_capacity_with(sorter, is_input) {
+        return is_input ? belt_speed : belt_pack_rate * Math.min(belt.stack, sorter.stack);
+    }
+
     for (const flow of flows) {
-        flow.belt_limit = flow.rate > 0 ? Math.floor(belt_speed / flow.rate + 1e-9) : Infinity;
         flow.min_sorter = min_sorter_for(flow.rate);
     }
 
-    let bottleneck = flows[0];
-    let belt_limit = Infinity;
-    for (const flow of flows) {
-        if (flow.rate > bottleneck.rate) bottleneck = flow;
-        if (flow.belt_limit < belt_limit) belt_limit = flow.belt_limit;
-    }
-    if (!(bottleneck.rate > 0) || !Number.isFinite(belt_limit)) return null;
+    // 进料 / 出料各配一套分拣器：组内吞吐最高那条流决定所需档位，
+    // 两组的速率通常不同（出料还要叠增产倍率），实际布局也允许两侧用不同等级。
+    //
+    // 顺序是先定台数、再定爪：上限只由传送带运力决定，然后检查分拣器在这个台数下够不够用。
+    function resolve_side(kind, chosen) {
+        const side_flows = flows.filter(f => f.kind === kind);
+        if (side_flows.length === 0) return null;
+        const is_input = kind === '进料';
+        const peak = side_flows.reduce((a, b) => b.rate > a.rate ? b : a, side_flows[0]);
 
-    // 最低要求 = 所有流里要求最高的那一档；推荐档位再高一档，留出余量
-    // （实践中 Mk.III 制造台不会只配刚好够用的分拣器，而是配极速分拣器）。
-    const required_sorter = flows.reduce(
-        (highest, f) => f.min_sorter.value > highest.value ? f.min_sorter : highest,
-        SORTER_LEVELS[0]);
-    const suggested_sorter = SORTER_LEVELS.find(x => x.value === required_sorter.value + 1)
-        || required_sorter;
+        // ① 上限先由带速决定：这条带能过多少台就是多少台，与爪用什么档位无关
+        const belt_limit = peak.rate > 0 ? Math.floor(belt_speed / peak.rate + 1e-9) : Infinity;
+        // N 台满载时该侧的总流量，用来反查「爪需要多大的承载能力」
+        const full_load = Number.isFinite(belt_limit) ? peak.rate * belt_limit : 0;
 
-    // 自动档：本行按自身工厂速率采用推荐档位；手动档：使用全局选择的档位。
-    const sorter_auto = !!sorter.auto;
-    const effective_sorter = sorter_auto ? suggested_sorter : sorter;
-    const sorter_speed = effective_sorter.speed * effective_sorter.stack;
-    for (const flow of flows) {
-        flow.sorter_ok = flow.rate <= sorter_speed + 1e-9;
+        // ② 再要求爪在这个台数下够用：单台速率要够，出料侧还要扛得住满载总流量
+        //    （扛不住就说明必须用集装分拣器形成堆叠，否则产品在带上堵住）
+        function fits(x) {
+            if (x.speed * x.stack < peak.rate - 1e-9) return false;
+            if (is_input) return true;
+            return belt_capacity_with(x, false) >= full_load - 1e-9;
+        }
+
+        const required = SORTER_LEVELS.find(fits) || SORTER_LEVELS[SORTER_LEVELS.length - 1];
+        const suggested = next_sorter(required);
+        const auto = !!chosen?.auto;
+        const effective = auto ? suggested : (chosen || SORTER_LEVELS[DEFAULT_SORTER_LEVEL - 1]);
+
+        const speed = effective.speed * effective.stack;
+        const belt_capacity = belt_capacity_with(effective, is_input);
+        // 出料侧的爪承载能力是否跟得上满载流量；进料侧不存在这个问题
+        const belt_full = is_input || belt_capacity >= full_load - 1e-9;
+
+        for (const flow of side_flows) {
+            flow.sorter_ok = flow.rate <= speed + 1e-9;
+        }
+        const limiting = side_flows.filter(f => !f.sorter_ok);
+        return {
+            kind,
+            belt_count: side_flows.length,
+            flows: side_flows,
+            peak_item: peak.name,
+            peak_rate: peak.rate,
+            required,
+            suggested,
+            auto,
+            sorter: effective,
+            // 分拣器速率不足时设备无法满速，只能升级档位，不存在「一台配多个爪」的方案
+            speed,
+            stack: is_input ? belt.stack : Math.min(belt.stack, effective.stack),
+            belt_capacity,
+            full_load,
+            // 出料侧能否承载 N 台满载产出
+            belt_full,
+            belt_limit,
+            sorter_ok: limiting.length === 0,
+            ok: limiting.length === 0 && belt_full,
+            limiting_flows: limiting,
+        };
     }
-    const limiting_flows = flows.filter(f => !f.sorter_ok);
+
+    const input = resolve_side('进料', sorter_in);
+    const output = resolve_side('出料', sorter_out);
+    const sides = [input, output].filter(Boolean);
+    if (sides.length === 0) return null;
+
+    // 整条线要同时满足进料与出料，取两侧里更小的带宽上限
+    const limit_side = sides.reduce((a, b) => b.belt_limit < a.belt_limit ? b : a);
+    if (!Number.isFinite(limit_side.belt_limit)) return null;
 
     return {
         factory_name: factory_info['名称'],
         belt_speed,
-        sorter: effective_sorter,
-        sorter_auto,
-        sorter_speed,
+        belt_name: belt.name,
+        belt_stack: belt.stack,
         flows,
-        input_belt_count: Object.keys(recipe['原料'] || {}).length,
-        output_belt_count: Object.keys(recipe['产物'] || {}).length,
-        max_rate: bottleneck.rate,
-        bottleneck_item: bottleneck.name,
-        bottleneck_kind: bottleneck.kind,
+        input,
+        output,
+        input_belt_count: input ? input.belt_count : 0,
+        output_belt_count: output ? output.belt_count : 0,
+        max_rate: limit_side.peak_rate,
+        bottleneck_item: limit_side.peak_item,
+        bottleneck_kind: limit_side.kind,
         cycles_per_sec,
-        belt_limit,
-        // 分拣器不足时设备无法满速，只能升级分拣器，不存在「一台配多个爪」的方案
-        sorter_ok: limiting_flows.length === 0,
-        limiting_flows,
-        required_sorter,
-        suggested_sorter,
+        belt_limit: limit_side.belt_limit,
+        // 两侧都满足才算整条产线满速；否则按提示升级对应一侧的分拣器
+        sorter_ok: (!input || input.ok) && (!output || output.ok),
+        limiting_flows: [...(input?.limiting_flows || []), ...(output?.limiting_flows || [])],
     };
 }

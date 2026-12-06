@@ -538,9 +538,12 @@ export class GlobalState {
             in_out_list[item] = needs_list[item];
         }//将需求目标添至计算的实际需求列表中
 
+        // needs_list 的单位跟随设置（/min 或 /sec），自然产线的产出必须用同一时间口径换算
+        let time_scale = this.settings.is_time_unit_minute ? 60 : 1;
+
         for (let id in natural_production_line) {
             let recipe = game_data.recipe_data[item_data[natural_production_line[id]["目标物品"]][natural_production_line[id]["配方id"]]];
-            let recipe_time = 60 * natural_production_line[id]["建筑数量"] * game_data.factory_data[recipe["设施"]][natural_production_line[id]["建筑"]]["倍率"] / recipe["时间"];
+            let recipe_time = time_scale * natural_production_line[id]["建筑数量"] * game_data.factory_data[recipe["设施"]][natural_production_line[id]["建筑"]]["倍率"] / recipe["时间"];
             if ((natural_production_line[id]["增产点数"] == 0) || (natural_production_line[id]["增产模式"] == 0)) {
                 for (let item in recipe["原料"]) {
                     if (item in in_out_list) {

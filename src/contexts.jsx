@@ -1,4 +1,4 @@
-import {createContext, useEffect, useState} from 'react';
+import {createContext, useEffect, useMemo, useState} from 'react';
 import {GameInfo, GlobalState} from './global_state';
 import {init_scheme_data} from './scheme_data';
 import {default_game_data} from "./GameData.jsx";
@@ -38,8 +38,10 @@ const DEFAULT_SETTINGS = {
     is_time_unit_minute: true,
     fixed_num: 2,
     // 全局物流等级（自动保存在 auto_settings，不随生产策略切换）
+    // 分拣器分进料 / 出料两项：同一产线两侧速率不同，允许配不同等级
     belt_level: DEFAULT_BELT_LEVEL,
-    sorter_level: DEFAULT_SORTER_LEVEL,
+    sorter_level_in: DEFAULT_SORTER_LEVEL,
+    sorter_level_out: DEFAULT_SORTER_LEVEL,
     stack_research_lab: 15,
     proliferate_itself: true,
     acc_rate: 1.0,
@@ -85,7 +87,16 @@ export function ContextProvider({children}) {
     });
     const [settings, set_settings] = useSetState(() => {
         const saved = safe_parse_json(localStorage.getItem("auto_settings"));
-        const merged = saved ? {...DEFAULT_SETTINGS, ...saved} : DEFAULT_SETTINGS;
+        const merged = saved ? {...DEFAULT_SETTINGS, ...saved} : {...DEFAULT_SETTINGS};
+        // 旧版本的单个 sorter_level 已拆成进料 / 出料两项，迁移为两侧初始值
+        if (saved && saved.sorter_level !== undefined) {
+            if (saved.sorter_level_in === undefined) merged.sorter_level_in = saved.sorter_level;
+            if (saved.sorter_level_out === undefined) merged.sorter_level_out = saved.sorter_level;
+        }
+        delete merged.sorter_level;
+        // 「每线台数」设置已移除，旧存档里的残留字段一并清掉
+        delete merged.line_factory_limit;
+        delete merged.line_limit_migrated;
         // 清理 delete arr[i] 导致的 null 空洞
         if (Array.isArray(merged.natural_production_line)) {
             merged.natural_production_line = merged.natural_production_line.filter(e => e != null);
@@ -126,8 +137,12 @@ export function ContextProvider({children}) {
         localStorage.setItem("auto_settings", JSON.stringify(settings));
     }, [settings]);
 
-    console.log("[+] new GlobalState");
-    let global_state = new GlobalState(game_info, scheme_data, settings);
+    // 只在数据真正变化时重建求解器；否则每次渲染都新建，会使下游 useMemo 全部失效
+    // （选燃料 / 切增产模式时每次渲染要跑 4 次线性规划）
+    const global_state = useMemo(
+        () => new GlobalState(game_info, scheme_data, settings),
+        [game_info, scheme_data, settings]
+    );
 
     function set_game_data(game_data) {
         set_game_info(new GameInfo(game_data));
