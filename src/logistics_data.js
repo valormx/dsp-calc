@@ -11,18 +11,16 @@
  *      该流单台每秒吞吐 = 配方中该物料数量 × 每秒轮数（出料再乘增产倍率）。
  *      同一物品若既是原料又是产物，也按两条独立的带分别计算，不合并。
  *   3. 每条流上每台设备固定配 1 个分拣器（1 格距离），不存在一条流配多个分拣器的情况。
- *   4. 台数上限只由传送带运力决定：该侧最多串联 floor(带速 / 单台速率) 台，与爪用什么档位无关。
- *      进料侧、出料侧各算一次，整条线取较小的那个，并注明瓶颈在哪一侧的哪条带。
- *   5. 再检查分拣器在这个台数下够不够用，分两件事：
- *      - 单台速率 ≤ 分拣器速率，否则设备饿料 / 堵料，只能升级爪；
- *      - 出料侧还要扛得住 N 台满载的总产出：带上实际吞吐 = 包裹速率 × min(带堆叠, 爪堆叠)。
- *        4 堆叠带的 120/s 用不堆叠的普通爪只能走 30/s，装满就会堵在产品端，
- *        所以只要满载产出超过这个数，出料侧就必须改用集装分拣器。
- *        进料侧不受此限——带上的包裹由上游产线形成，本线进料爪只负责取料。
- *   6. 进料与出料的分拣器分别计算：两组的吞吐速率通常不同（出料还叠增产倍率），
+ *   4. 标称上限由带速决定：包裹能挤满时，该侧最多串联 floor(带速 / 单台速率) 台。
+ *   5. 出料侧还要看爪能不能形成堆叠：带上实际吞吐 = 包裹速率 × min(带堆叠, 爪堆叠)。
+ *      4 堆叠带的 120/s 配不堆叠的普通爪只能走 30/s，台数上限必须按这个真实流量取
+ *      （30 台），否则照着 120 台去摆一定在产品端堵住；换集装分拣器才能回到 120 台。
+ *      进料侧不受此限——带上的包裹由上游产线形成，本线进料爪只负责取料。
+ *   6. 单台速率 > 爪速时设备饿料 / 堵料，这一项与台数上限无关，只能升级爪来解决。
+ *   7. 进料与出料的分拣器分别计算：两组的吞吐速率通常不同（出料还叠增产倍率），
  *      实际布局里也允许进料用低速爪、出料用高速爪。每组各取组内最高速率的流定档。
- *   7. 分拣器可选「自动」：进料侧按设备消耗速率选档（留一档余量）；
- *      出料侧按「满载总产出」选档，所以 4 堆叠带下的出料侧会自动落到集装分拣器。
+ *   8. 分拣器可选「自动」：进料侧按设备消耗速率选档（留一档余量）；
+ *      出料侧按「标称满载总产出」选档，所以 4 堆叠带下的出料侧会自动落到集装分拣器。
  *      因为不同产线可能用不同等级的工厂，自动档按行计算而不改动全局设置。
  *
  * 注意：混带、多带并联、分拣器跨 2~3 格降速等情况不在估算范围内。
@@ -164,17 +162,20 @@ export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_
         const is_input = kind === '进料';
         const peak = side_flows.reduce((a, b) => b.rate > a.rate ? b : a, side_flows[0]);
 
-        // ① 上限先由带速决定：这条带能过多少台就是多少台，与爪用什么档位无关
-        const belt_limit = peak.rate > 0 ? Math.floor(belt_speed / peak.rate + 1e-9) : Infinity;
-        // N 台满载时该侧的总流量，用来反查「爪需要多大的承载能力」
-        const full_load = Number.isFinite(belt_limit) ? peak.rate * belt_limit : 0;
+        // ① 标称上限：包裹能挤满时这条带最多过多少台。进料侧这就是真实上限；
+        //    出料侧还要看爪能不能形成堆叠（见 ③）。
+        const belt_limit_belt = peak.rate > 0
+            ? Math.floor(belt_speed / peak.rate + 1e-9) : Infinity;
+        // 标称满载总流量：反查「这个台数下爪要多大的承载能力」
+        const full_load_nominal = Number.isFinite(belt_limit_belt)
+            ? peak.rate * belt_limit_belt : 0;
 
-        // ② 再要求爪在这个台数下够用：单台速率要够，出料侧还要扛得住满载总流量
-        //    （扛不住就说明必须用集装分拣器形成堆叠，否则产品在带上堵住）
+        // ② 分拣器档位：单台速率要够；出料侧还要扛得住标称满载总流量
+        //    （扛不住说明必须用集装爪形成堆叠，否则产品在带上堵住）
         function fits(x) {
             if (x.speed * x.stack < peak.rate - 1e-9) return false;
             if (is_input) return true;
-            return belt_capacity_with(x, false) >= full_load - 1e-9;
+            return belt_capacity_with(x, false) >= full_load_nominal - 1e-9;
         }
 
         const required = SORTER_LEVELS.find(fits) || SORTER_LEVELS[SORTER_LEVELS.length - 1];
@@ -184,8 +185,15 @@ export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_
 
         const speed = effective.speed * effective.stack;
         const belt_capacity = belt_capacity_with(effective, is_input);
-        // 出料侧的爪承载能力是否跟得上满载流量；进料侧不存在这个问题
-        const belt_full = is_input || belt_capacity >= full_load - 1e-9;
+
+        // ③ 实际可达台数：出料侧带上能形成多少堆叠由爪决定，普通爪配 4 堆叠带只走 30/s，
+        //    台数上限必须按这个真实流量取，不能按标称 120/s 报。
+        //    进料侧 belt_capacity 就是带速，两者相等，不影响结果。
+        const belt_limit = peak.rate > 0
+            ? Math.min(belt_limit_belt, Math.floor(belt_capacity / peak.rate + 1e-9))
+            : Infinity;
+        // 爪不堆叠把带速拖低了：上限低于标称，提示换集装爪能到多少台
+        const stack_limited = !is_input && belt_limit < belt_limit_belt;
 
         for (const flow of side_flows) {
             flow.sorter_ok = flow.rate <= speed + 1e-9;
@@ -205,12 +213,17 @@ export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_
             speed,
             stack: is_input ? belt.stack : Math.min(belt.stack, effective.stack),
             belt_capacity,
-            full_load,
-            // 出料侧能否承载 N 台满载产出
-            belt_full,
+            // 该上限下单侧的实际满载流量
+            full_load: Number.isFinite(belt_limit) ? peak.rate * belt_limit : 0,
+            // 标称上限（爪能堆满包裹时的台数），用于提示「换集装爪能到 N 台」
+            belt_limit_belt,
+            // 爪拖低了带速上限，而不是带本身不够
+            stack_limited,
+            // 爪能否撑到标称台数（进料侧恒为 true）
+            belt_full: !stack_limited,
             belt_limit,
             sorter_ok: limiting.length === 0,
-            ok: limiting.length === 0 && belt_full,
+            ok: limiting.length === 0,
             limiting_flows: limiting,
         };
     }
@@ -220,8 +233,13 @@ export function compute_line_capacity(recipe, factory_info, scheme_recipe, game_
     const sides = [input, output].filter(Boolean);
     if (sides.length === 0) return null;
 
-    // 整条线要同时满足进料与出料，取两侧里更小的带宽上限
-    const limit_side = sides.reduce((a, b) => b.belt_limit < a.belt_limit ? b : a);
+    // 整条线要同时满足进料与出料，取两侧里更小的带宽上限。
+    // 上限相同时优先把「爪撑不住」的一侧标为瓶颈——那才是真正先撞墙的地方。
+    const limit_side = sides.reduce((a, b) => {
+        if (b.belt_limit !== a.belt_limit) return b.belt_limit < a.belt_limit ? b : a;
+        if (b.belt_full !== a.belt_full) return b.belt_full ? a : b;
+        return a;
+    });
     if (!Number.isFinite(limit_side.belt_limit)) return null;
 
     return {

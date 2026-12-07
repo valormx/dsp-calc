@@ -259,11 +259,11 @@ export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_dat
     const limit_text = cap.belt_limit > 9999 ? '≥9999' : `≤ ${cap.belt_limit}`;
     const fmt = v => v >= 10 ? v.toFixed(0) : v.toFixed(2);
 
-    // 单侧摘要：档位 + 该档实际速率；扛不住满载时直接给出该换哪一档
+    // 单侧摘要：档位 + 该档实际速率；爪把带速拖低时直接说明上限降到几台
     function side_text(side) {
         if (!side) return null;
         if (!side.sorter_ok) return `⚠ 需 ${side.required.short} 以上`;
-        if (!side.belt_full) return `⚠ 需 ${side.required.short} · 满载 ${fmt(side.full_load)}/s`;
+        if (side.stack_limited) return `⚠ ${side.sorter.short} ${side.speed}/s → 上限 ${side.belt_limit} 台`;
         return `${side.sorter.short} ${side.speed}/s ✓`;
     }
 
@@ -278,11 +278,14 @@ export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_dat
         let note;
         if (side.kind === '进料') {
             note = `带速 ${side.belt_capacity}/s，包裹由上游形成，爪只负责取料`;
-        } else if (side.belt_full) {
+        } else if (side.stack_limited) {
+            note = `⚠ 爪不堆叠，带上只能走 ${fmt(side.belt_capacity)}/s → 上限 ${side.belt_limit} 台；`
+                + (side.required === side.sorter
+                    ? `标称带速可到 ${side.belt_limit_belt} 台`
+                    : `换 ${side.required.name} 可到 ${side.belt_limit_belt} 台`);
+        } else {
             note = `${side.stack > 1 ? `${side.stack} 堆叠，` : ''}`
                 + `${side.belt_limit} 台满载 ${fmt(side.full_load)}/s`;
-        } else {
-            note = `⚠ ${side.belt_limit} 台满载 ${fmt(side.full_load)}/s，非堆叠爪只搬 ${side.belt_capacity}/s，需集装`;
         }
         return `${head}｜${note}`;
     }
@@ -472,7 +475,9 @@ export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_dat
     ].filter(Boolean).join('\n');
 
     const tooltip = [
-        `传送带 ${belt.name} ${cap.belt_speed}/s → 一条带 ≤ ${cap.belt_limit} 台 ${cap.factory_name}`,
+        `传送带 ${belt.name} ${cap.belt_speed}/s → 一条带 ≤ ${cap.belt_limit} 台 ${cap.factory_name}`
+            + (cap.output?.stack_limited
+                ? `（出料爪不堆叠，实际只用到 ${fmt(cap.output.belt_capacity)}/s）` : ''),
         `瓶颈 ${cap.bottleneck_item} ${cap.bottleneck_kind}带 ${cap.max_rate.toFixed(3)} 个/s`,
         side_tooltip(cap.input),
         side_tooltip(cap.output),
@@ -490,10 +495,10 @@ export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_dat
         <small className="text-muted d-block logistics-detail">
             {cap.bottleneck_item} {cap.bottleneck_kind}带 {cap.max_rate.toFixed(2)}/s · {belt.name} {cap.belt_speed}/s
         </small>
-        {cap.input && <small className={`d-block logistics-detail ${cap.input.ok ? 'text-muted' : 'text-warning'}`}>
+        {cap.input && <small className={`d-block logistics-detail ${cap.input.ok && !cap.input.stack_limited ? 'text-muted' : 'text-warning'}`}>
             进料带 {cap.input.belt_count} 条 → {side_text(cap.input)}
         </small>}
-        {cap.output && <small className={`d-block logistics-detail ${cap.output.ok ? 'text-muted' : 'text-warning'}`}>
+        {cap.output && <small className={`d-block logistics-detail ${cap.output.ok && !cap.output.stack_limited ? 'text-muted' : 'text-warning'}`}>
             出料带 {cap.output.belt_count} 条 → {side_text(cap.output)}
         </small>}
     </div>;
