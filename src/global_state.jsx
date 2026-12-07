@@ -92,7 +92,6 @@ export class GlobalState {
     #recommend_cache = null;
 
     constructor(game_info, scheme_data, settings) {
-        console.log("mods", game_info.game_data.mods);
         this.game_data = game_info.game_data;
         this.item_data = game_info.item_data;
         // 使用 scheme_data 的副本，避免直接 mutate React state 对象
@@ -397,9 +396,8 @@ export class GlobalState {
         let item_list = this.item_list;
         let key_item_list = this.key_item_list;
         let multi_sources = this.multi_sources;
-        let mineralize_list = this.settings.mineralize_list;
+        let mineralize_list = this.settings.mineralize_list || {};
         let p_key_item = 0;
-        let p_mineralize_item = 0;
         let item_price = {};
 
         function count_total_material(dict, material, num) {
@@ -432,10 +430,6 @@ export class GlobalState {
                 ++p_key_item;
                 continue;
             }//跳过关键物品
-            else if (p_mineralize_item < mineralize_list.length && item_list[i] == mineralize_list[p_mineralize_item]) {
-                ++p_mineralize_item;
-                continue;
-            }//跳过原矿化物品
             else if (item_list[i] in multi_sources) {
                 continue;
             }//跳过多来源物品

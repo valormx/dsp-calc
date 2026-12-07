@@ -48,7 +48,8 @@ const DEFAULT_SETTINGS = {
     inc_rate: 1.0,
     blue_buff: false,
 
-    mineralize_list: [],
+    // 「视为原矿」：物品名 → item_graph 快照，按对象使用（不是数组）
+    mineralize_list: {},
     natural_production_line: [],
     // 电力燃料：null=不计入生产计划，否则为燃料棒物品名（见 fuel_rods.js）
     power_fuel: null
@@ -97,6 +98,9 @@ export function ContextProvider({children}) {
         // 「每线台数」设置已移除，旧存档里的残留字段一并清掉
         delete merged.line_factory_limit;
         delete merged.line_limit_migrated;
+        // 「视为原矿」已统一为对象格式（物品名 → item_graph 快照），
+        // 数组形态承载不了快照，旧存档直接重置
+        if (Array.isArray(merged.mineralize_list)) merged.mineralize_list = {};
         // 清理 delete arr[i] 导致的 null 空洞
         if (Array.isArray(merged.natural_production_line)) {
             merged.natural_production_line = merged.natural_production_line.filter(e => e != null);

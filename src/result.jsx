@@ -453,8 +453,8 @@ export function LogisticsCapacity({recipe, factory_info, scheme_recipe, game_dat
 
     // 一侧超过 1 个塔时说清原因（槽位还是运力）
     const over = [];
-    const why = (n, count, slots) =>
-        slots >= n ? `${count} 种 > ${TOWER_SLOTS} 槽` : `运力超 ${TOWER_LIMIT} 个/s`;
+    const why = (towers, kinds, towers_by_slots) =>
+        towers_by_slots >= towers ? `${kinds} 种 > ${TOWER_SLOTS} 槽` : `运力超 ${TOWER_LIMIT} 个/s`;
     if (sel.in_towers > 1) over.push(`进料 ${sel.in_towers} 个（${why(sel.in_towers, sel.in_n, Math.ceil(sel.in_n / TOWER_SLOTS))}）`);
     if (sel.out_towers > 1) over.push(`出料 ${sel.out_towers} 个（${why(sel.out_towers, sel.out_n, Math.ceil(sel.out_n / TOWER_SLOTS))}）`);
     // 需求线数超出一套配置的能力 → 明确说要按配比复制几组
@@ -577,7 +577,6 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
     // TODO refactor to a simple list
     let mineralize_list = settings.mineralize_list;
     let natural_production_line = settings.natural_production_line;
-    console.log("result natural_production_line", natural_production_line);
 
     // 建筑数与耗电的累加器：声明提前到求解之前，燃料棒迭代会在 useMemo 内复用 collect_energy
     let fixed_num = settings.fixed_num;
@@ -585,7 +584,6 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
     let building_list = {};
 
     const [result_dict, lp_surplus_list] = useMemo(() => {
-        console.log("CALCULATING");
         // 燃料棒计入生产计划时，其需求由总电力折算而来，而生产燃料棒本身也要耗电，
         // 因此用同一份需求反复求解，直到燃料棒需求收敛（通常 2~3 轮）
         const fuel_rod = find_fuel_rod(settings.power_fuel);
@@ -725,7 +723,6 @@ export function Result({needs_list, set_needs_list, show_ore_popup, set_show_ore
         // editing item_graph!
         item_graph[item]["原料"] = {};
 
-        console.log("mineralize_list", new_mineralize_list);
         set_settings({"mineralize_list": new_mineralize_list});
     }
 
